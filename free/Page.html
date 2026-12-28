@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<base target="_blank">
+<style>
+:root { --page:#eef3f5; --sheet:#fff; --ink:#12303b; --soft:#4b6470; --line:#c9d6dc; --empty:#c3d0d6; --go:#f4b41a; --bad:#a92a1f; --ok:#156f69; --on:#fff; color-scheme:light dark; }
+@media (prefers-color-scheme:dark) { :root { --page:#0d2029; --sheet:#142d38; --ink:#e6eff2; --soft:#a3b8c1; --line:#2c4753; --empty:#2a4550; --bad:#ff9c8f; --ok:#6fd0c6; --on:#0d2029; } }
+* { box-sizing:border-box; } [hidden] { display:none !important; }
+body { margin:0 auto; max-width:42rem; padding:1.5rem 1rem 4rem; background:var(--page); color:var(--ink); font:1rem/1.5 system-ui,sans-serif; }
+h1 { font-size:1.9rem; line-height:1.1; letter-spacing:-.02em; margin:0 0 .5rem; } h2 { font-size:1.2rem; margin:2.25rem 0 .5rem; }
+p { margin:0 0 .75rem; } .quiet { color:var(--soft); font-size:.9rem; } .bad { color:var(--bad); }
+button,input,select,textarea { font:inherit; color:inherit; }
+button { min-height:2.75rem; padding:.5rem 1rem; border:1px solid var(--line); border-radius:.5rem; background:var(--sheet); font-weight:600; }
+button.main { background:var(--ink); color:var(--on); border-color:var(--ink); } button:disabled { opacity:.5; }
+button.link { border:0; background:none; padding:.25rem 0 .25rem .75rem; text-decoration:underline; }
+:focus-visible { outline:3px solid var(--go); outline-offset:2px; }
+label { display:block; font-weight:600; margin:.75rem 0; }
+input,select,textarea { display:block; width:100%; min-height:2.75rem; padding:.5rem .75rem; margin-top:.25rem; border:1px solid var(--soft); border-radius:.5rem; background:var(--sheet); }
+ul { list-style:none; margin:0; padding:0; } li { display:grid; grid-template-columns:1fr auto; align-items:center; padding:.75rem 0; border-bottom:1px solid var(--line); }
+li b { overflow-wrap:anywhere; } li progress { grid-column:1/-1; }
+progress { width:100%; height:.75rem; margin-top:.5rem; appearance:none; border:0; border-radius:.2rem; overflow:hidden; background:var(--empty); }
+progress::-webkit-progress-bar { background:var(--empty); } progress::-webkit-progress-value { background:var(--go); } progress::-moz-progress-bar { background:var(--go); }
+a { color:inherit; } .note { padding:.75rem 1rem; border-left:4px solid var(--go); background:var(--sheet); }
+</style>
+</head>
+<body>
+<h1 id="head" aria-live="polite">Loading</h1>
+<p class="quiet" id="sub"></p>
+<p class="note" id="note" hidden></p>
+<p class="bad" id="error" role="alert"></p>
+<button class="main" id="run" hidden></button>
+
+<h2>Drive folders</h2>
+<p class="quiet">Every video in these folders is uploaded, including ones you add later. Subfolders aren’t included.</p>
+<ul id="folders"></ul>
+<form id="add">
+  <label>Folder link <input name="link" required placeholder="https://drive.google.com/drive/folders/…"></label>
+  <label>What’s in it <select name="cat"><option value="20">Gaming</option><option value="10">Music and concerts</option><option value="22">People and blogs</option><option value="24">Entertainment</option><option value="19">Travel and events</option><option value="17">Sports</option></select></label>
+  <button>Add folder</button>
+</form>
+
+<h2 id="list-head">Videos</h2>
+<ul id="list"></ul>
+
+<h2>Video details</h2>
+<form id="details">
+  <label>Title <input name="title" required maxlength="300"></label>
+  <label>Description <textarea name="description" rows="3" maxlength="1600"></textarea></label>
+  <p class="quiet">Both can use {name}, {date} and {year}.</p>
+  <label>Who can watch <select name="privacy"><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label>
+  <p class="quiet">YouTube locks these uploads to private until your project passes its audit, whatever you choose.</p>
+  <button>Save details</button>
+</form>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter(Boolean)); return n; };
+const size = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1e6)) + ' MB';
+const many = (n) => n + (n === 1 ? ' video' : ' videos');
+const when = (t) => new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+let state, typing = false;
+
+function call(name, args, button) {
+  if (button) button.disabled = true;
+  $('error').textContent = '';
+  return new Promise((resolve) => {
+    const end = () => { if (button) button.disabled = false; };
+    google.script.run.withSuccessHandler((s) => { end(); show(s); resolve(true); })
+      .withFailureHandler((e) => { end(); $('error').textContent = e.message.replace(/^\w*Error: /, ''); $('error').scrollIntoView({ block: 'center' }); resolve(false); })[name](...(args || []));
+  });
+}
+const link = (text, label, run) => { const b = el('button', { type: 'button', className: 'link', textContent: text }); b.setAttribute('aria-label', label); b.onclick = () => run(b); return b; };
+
+function row(v) {
+  const part = Math.floor(100 * v.o / v.s);
+  const text = { wait: v.going ? 'Uploading, ' + part + '% of ' + size(v.s) : 'Queued, ' + size(v.s), proc: 'Processing on YouTube', done: 'Completed', fail: 'Failed', skip: 'Skipped' }[v.st];
+  const main = el('div', {}, el('b', { textContent: v.n }), el('div', { className: 'quiet', textContent: text }),
+    (v.e || v.w) && el('div', { className: 'quiet' + (v.st === 'fail' ? ' bad' : ''), textContent: v.e || v.w }));
+  const act = v.st === 'wait' ? link('Skip', 'Skip ' + v.n, (b) => confirm('Skip “' + v.n + '”? The Drive file isn’t touched.') && call('skip', [v.id], b))
+    : v.st === 'fail' || v.st === 'skip' ? link('Retry', 'Retry ' + v.n, (b) => (!(v.f || v.y) || confirm('This may already be on your channel. Upload it again anyway?')) && call('retry', [v.id], b))
+    : el('a', { href: 'https://studio.youtube.com/video/' + encodeURIComponent(v.y) + '/edit', textContent: 'Open in Studio' });
+  const bar = v.st === 'wait' && v.going && el('progress', { max: 100, value: part });
+  if (bar) bar.setAttribute('aria-label', 'Upload progress for ' + v.n);
+  return el('li', {}, main, act, bar);
+}
+function show(s) {
+  state = s;
+  const n = (st) => s.videos.filter((v) => v.st === st).length, on = s.settings.on, left = n('wait');
+  $('head').textContent = !s.settings.folders.length ? 'Add a Drive folder to start' : !on ? 'Paused' : left ? many(left) + ' to go' : n('proc') ? 'YouTube is processing ' + many(n('proc')) : 'All caught up';
+  $('sub').textContent = (s.channel ? 'Uploading to ' + s.channel + '. ' : '') + s.minutes + ' of ' + s.minutesMax + ' free minutes used today.';
+  const full = s.minutes >= s.minutesMax;
+  $('note').hidden = !(s.pause || s.trouble || (full && left));
+  $('note').textContent = s.pause ? s.pause.why + ' It restarts by itself ' + when(s.pause.until) + '.' : s.trouble ? 'Couldn’t check your folders: ' + s.trouble : 'Today’s free minutes are used up. It carries on tomorrow.';
+  $('run').hidden = !s.settings.folders.length;
+  $('run').textContent = on ? 'Pause' : 'Start uploading';
+  $('folders').replaceChildren(...s.settings.folders.map((f) => el('li', {}, el('b', { textContent: f.name }),
+    link('Remove', 'Remove ' + f.name, (b) => confirm('Stop watching “' + f.name + '”? Videos already in the queue stay there.') && call('removeFolder', [f.id], b)))));
+  const rank = { wait: 1, fail: 2, proc: 3, skip: 4, done: 5 };
+  const sorted = s.videos.slice().sort((a, b) => (b.st === 'wait' && b.going) - (a.st === 'wait' && a.going) || rank[a.st] - rank[b.st]);
+  $('list').replaceChildren(...sorted.slice(0, 100).map(row));
+  $('list-head').textContent = s.videos.length ? 'Videos (' + n('done') + ' of ' + (s.videos.length - n('skip')) + ' done)' : 'Videos';
+  if (!typing) for (const k of ['title', 'description', 'privacy']) $('details').elements[k].value = s.settings[k];
+}
+$('run').onclick = (e) => call('setRunning', [!state.settings.on], e.target);
+$('add').onsubmit = (e) => { e.preventDefault(); const f = e.target.elements; call('addFolder', [f.link.value, f.cat.value], e.submitter).then((ok) => { if (ok) f.link.value = ''; }); };
+$('details').oninput = () => { typing = true; };
+$('details').onsubmit = (e) => { e.preventDefault(); const f = e.target.elements; typing = false; call('saveDetails', [{ title: f.title.value, description: f.description.value, privacy: f.privacy.value }], e.submitter); };
+call('getState');
+setInterval(() => { if (!document.hidden && !document.activeElement.closest('button, form')) call('getState'); }, 30000);
+</script>
+</body>
+</html>

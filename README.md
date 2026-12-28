@@ -2,6 +2,8 @@
 
 Moves videos from Google Drive and Google Photos to YouTube, server to server. Your phone only opens a small control panel. No video passes through it, and it can be off while the queue runs.
 
+**Want it free, with no server and no card?** Use the [free edition](free/README.md). It's Drive only and uploads for about 80 minutes a day.
+
 ## Read this first
 
 Google's rules set four limits that no code can get around.
