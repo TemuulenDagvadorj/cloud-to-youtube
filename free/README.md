@@ -29,6 +29,8 @@ A computer is easiest, for about 10 minutes. On a phone, use Chrome with **Deskt
 
 Verify your channel at [youtube.com/verify](https://www.youtube.com/verify) first, or YouTube rejects videos longer than 15 minutes.
 
+The newest videos go first. **Upload first** above the list switches to the oldest. A video that is partly uploaded always finishes first.
+
 You can close the page at any time. Your Drive files are only read, never changed.
 
 The page shows your speed and a rough number of days left after the first few pieces have gone up. The list has room for roughly 1,500 to 2,000 videos.

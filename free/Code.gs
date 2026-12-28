@@ -12,7 +12,7 @@ const MAX_TRIES = 8;
 const FILES = 'https://www.googleapis.com/drive/v3/files';
 const YT = 'https://www.googleapis.com/youtube/v3';
 const YT_UPLOAD = 'https://www.googleapis.com/upload/youtube/v3/videos';
-const DEFAULTS = { title: '{name}', description: '', privacy: 'private', folders: [], on: false };
+const DEFAULTS = { title: '{name}', description: '', privacy: 'private', order: 'new', folders: [], on: false };
 
 // --- storage: one small record per video, so nothing is ever uploaded twice ---------------------
 const props = () => PropertiesService.getScriptProperties();
@@ -23,12 +23,13 @@ function videos() {
   const all = props().getProperties();
   return Object.keys(all).filter((k) => k.indexOf('v:') === 0).map((k) => Object.assign({ id: k.slice(2) }, JSON.parse(all[k])));
 }
-function keep(v) {
+function keep(v) { save('v:' + v.id, slim(v)); }
+function slim(v) {
   // Google gives a script 500 KB in all, so empty fields, and ones a finished video no longer needs, are left out.
   const copy = {};
   Object.keys(v).forEach((k) => { if (k !== 'id' && v[k] && !(v.st === 'done' && 'up p at d'.split(' ').indexOf(k) >= 0)) copy[k] = v[k]; });
   copy.n = String(v.n).slice(0, 100);
-  save('v:' + v.id, copy);
+  return copy;
 }
 const ROOM = 420 * 1024;   // stop adding videos here, leaving space for the ones already listed to finish
 function bytesUsed() {
@@ -131,7 +132,7 @@ function work() {
     const deadline = started + Math.min(RUN_MS, DAY_MS - used);
     tally = () => save('spent', { day: day, ms: used + (Date.now() - started), b: before + movedNow });
     try {
-      if (Date.now() - load('scanned', 0) > SCAN_MS) scan(s);
+      if (Date.now() - load('scanned', 0) > SCAN_MS || !load('dated', false)) scan(s);
     } catch (e) { if (!(e instanceof Hold)) save('trouble', String(e.message)); }
     checkProcessing();
     let next;
@@ -143,13 +144,20 @@ function work() {
   }
 }
 
+/** Newest or oldest first. Videos listed by an earlier version have no date until the next folder check. */
+function inOrder(order) {
+  const way = order === 'old' ? 1 : -1;
+  return (a, b) => (a.r && b.r ? way * (a.r - b.r) : (b.r ? 1 : 0) - (a.r ? 1 : 0)) || a.q - b.q;
+}
+
 /** Unfinished uploads first, so that one video completes before the next one starts. */
 function pick() {
+  const byDate = inOrder(settings().order);
   const pause = load('pause', null);
   const paused = pause && pause.until > Date.now();
   if (pause && !paused) props().deleteProperty('pause');
   return videos().filter((v) => v.st === 'wait' && (v.at || 0) <= Date.now() && (!paused || v.u))
-    .sort((a, b) => (b.u ? 1 : 0) - (a.u ? 1 : 0) || a.q - b.q)[0];
+    .sort((a, b) => (b.u ? 1 : 0) - (a.u ? 1 : 0) || byDate(a, b))[0];
 }
 
 function attempt(v, s, deadline) {
@@ -292,32 +300,44 @@ function checkProcessing() {
   });
 }
 
+/** Minutes since 1970. Drive keeps a file's own date when it can; if it was changed later, the upload date is closer. */
+function madeAt(f) {
+  const times = [f.createdTime, f.modifiedTime].filter(Boolean).map((t) => new Date(t).getTime());
+  return times.length ? Math.round(Math.min.apply(null, times) / 60e3) : 0;
+}
+
 // --- finding videos ------------------------------------------------------------------------------------------
 function scan(s) {
-  const known = videos(), ids = {}, sums = {};
+  const known = videos(), ids = {}, sums = {}, dated = {};
   let order = 0, added = 0, room = ROOM - bytesUsed();
-  known.forEach((v) => { ids[v.id] = 1; if (v.m && v.st !== 'fail' && v.st !== 'skip') sums[v.m] = v.n; order = Math.max(order, v.q || 0); });
+  known.forEach((v) => { ids[v.id] = v; if (v.m && v.st !== 'fail' && v.st !== 'skip') sums[v.m] = v.n; order = Math.max(order, v.q || 0); });
   let full = false;
   s.folders.forEach((folder) => {
     let page;
     do {
       const list = api(FILES + query({
         q: "'" + folder.id + "' in parents and trashed = false and mimeType contains 'video/'", orderBy: 'name_natural', pageSize: 200, pageToken: page,
-        fields: 'nextPageToken,files(id,name,size,md5Checksum)', supportsAllDrives: true, includeItemsFromAllDrives: true }));
+        fields: 'nextPageToken,files(id,name,size,md5Checksum,createdTime,modifiedTime)', supportsAllDrives: true, includeItemsFromAllDrives: true }));
       (list.files || []).forEach((f) => {
-        if (ids[f.id]) return;
+        const old = ids[f.id], when = madeAt(f);
+        if (old) {
+          if (old.st === 'wait' && !old.r && when) { old.r = when; dated['v:' + f.id] = JSON.stringify(slim(old)); }
+          return;
+        }
         const twin = f.md5Checksum && sums[f.md5Checksum];
-        const v = { id: f.id, n: f.name, s: Number(f.size), m: f.md5Checksum, c: folder.cat, q: ++order, st: twin ? 'skip' : 'wait' };
+        const v = { id: f.id, n: f.name, s: Number(f.size), m: f.md5Checksum, c: folder.cat, r: when, q: ++order, st: twin ? 'skip' : 'wait' };
         room -= 300;
         if (room < 0) { full = true; return; }
         if (twin) v.e = 'Same file as “' + twin + '”.'; else added++;
-        ids[f.id] = 1; if (f.md5Checksum && !twin) sums[f.md5Checksum] = f.name;
+        ids[f.id] = v; if (f.md5Checksum && !twin) sums[f.md5Checksum] = f.name;
         keep(v);
       });
       page = list.nextPageToken;
     } while (page);
   });
+  if (Object.keys(dated).length) props().setProperties(dated);      // one call: fast even for a long list
   save('scanned', Date.now());
+  save('dated', true);
   if (full) save('trouble', 'the list is full, so some videos are still waiting to be added. The ones listed will finish.');
   else props().deleteProperty('trouble');
   return added;
@@ -331,7 +351,7 @@ function doGet() {
 function getState() {
   const s = settings(), pause = load('pause', null), spent = load('spent', {});
   const day = Utilities.formatDate(new Date(), 'America/Los_Angeles', 'yyyy-MM-dd');
-  const list = videos().sort((a, b) => a.q - b.q);
+  const list = videos().sort(inOrder(s.order));
   return {
     settings: s, pause: pause && pause.until > Date.now() ? pause : null, trouble: load('trouble', ''), channel: load('channel', ''),
     hold: load('hold', null), today: spent.day === day ? spent.b || 0 : 0, rate: load('rate', null), minutes: Math.round((spent.day === day ? spent.ms : 0) / 60000), minutesMax: DAY_MS / 60000,
@@ -369,6 +389,13 @@ function saveDetails(d) {
   s.title = String(d.title || '{name}').slice(0, 300);
   s.description = String(d.description || '').slice(0, 1600);
   s.privacy = ['private', 'unlisted', 'public'].indexOf(d.privacy) >= 0 ? d.privacy : 'private';
+  save('settings', s);
+  return getState();
+}
+
+function setOrder(order) {
+  const s = settings();
+  s.order = order === 'old' ? 'old' : 'new';
   save('settings', s);
   return getState();
 }

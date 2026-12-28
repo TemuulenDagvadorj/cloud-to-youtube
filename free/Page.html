@@ -40,6 +40,7 @@ a { color:inherit; } .note { padding:.75rem 1rem; border-left:4px solid var(--go
 </form>
 
 <h2 id="list-head">Videos</h2>
+<label>Upload first <select id="order"><option value="new">Newest videos</option><option value="old">Oldest videos</option></select></label>
 <ul id="list"></ul>
 
 <h2>Video details</h2>
@@ -106,9 +107,11 @@ function show(s) {
   const sorted = s.videos.slice().sort((a, b) => (b.st === 'wait' && b.going) - (a.st === 'wait' && a.going) || rank[a.st] - rank[b.st]);
   $('list').replaceChildren(...sorted.slice(0, 100).map(row));
   $('list-head').textContent = s.videos.length ? 'Videos (' + n('done') + ' of ' + (s.videos.length - n('skip')) + ' done)' : 'Videos';
+  $('order').value = s.settings.order;
   if (!typing) for (const k of ['title', 'description', 'privacy']) $('details').elements[k].value = s.settings[k];
 }
 $('run').onclick = (e) => call('setRunning', [!state.settings.on], e.target);
+$('order').onchange = (e) => call('setOrder', [e.target.value], e.target);
 $('add').onsubmit = (e) => { e.preventDefault(); const f = e.target.elements; call('addFolder', [f.link.value, f.cat.value], e.submitter).then((ok) => { if (ok) f.link.value = ''; }); };
 $('details').oninput = () => { typing = true; };
 $('details').onsubmit = (e) => { e.preventDefault(); const f = e.target.elements; typing = false; call('saveDetails', [{ title: f.title.value, description: f.description.value, privacy: f.privacy.value }], e.submitter); };

@@ -19,7 +19,7 @@ function world() {
     assert.strictEqual(h.Authorization, 'Bearer tok');
     if (u.pathname === '/drive/v3/files') {
       const parent = u.searchParams.get('q').match(/^'([^']+)'/)[1];
-      return reply(200, { files: Object.entries(w.files).filter(([, f]) => f.parent === parent).map(([id, f]) => ({ id, name: f.name, size: String(f.data.length), md5Checksum: md5(f.data) })) });
+      return reply(200, { files: Object.entries(w.files).filter(([, f]) => f.parent === parent).map(([id, f]) => ({ id, name: f.name, size: String(f.data.length), md5Checksum: md5(f.data), createdTime: f.created, modifiedTime: f.modified })) });
     }
     if (u.pathname.startsWith('/drive/v3/files/')) {
       const f = w.files[u.pathname.split('/').pop()];
@@ -60,7 +60,7 @@ function world() {
   }
   const size = (o) => Object.entries(o).reduce((t, [k, v]) => t + Buffer.byteLength(k + v), 0);
   class FakeDate extends Date { constructor(...a) { super(...(a.length ? a : [w.now])); } static now() { return w.now; } }
-  const P = { getProperty: (k) => w.store[k] ?? null, setProperty: (k, v) => { assert(v.length < 9000 && typeof v === 'string'); w.store[k] = v; w.peak = Math.max(w.peak || 0, w.measure ? size(w.store) : 0); assert(!w.measure || size(w.store) < 500 * 1024, 'storage full'); }, deleteProperty: (k) => { delete w.store[k]; }, getProperties: () => ({ ...w.store }) };
+  const P = { getProperty: (k) => w.store[k] ?? null, setProperty: (k, v) => { assert(v.length < 9000 && typeof v === 'string'); w.store[k] = v; w.peak = Math.max(w.peak || 0, w.measure ? size(w.store) : 0); assert(!w.measure || size(w.store) < 500 * 1024, 'storage full'); }, setProperties: (o) => Object.entries(o).forEach(([k, v]) => P.setProperty(k, v)), deleteProperty: (k) => { delete w.store[k]; }, getProperties: () => ({ ...w.store }) };
   const ctx = {
     Date: FakeDate, UrlFetchApp: { fetch: (u, o) => { try { return fetch(u, o); } catch (e) { if (!/^Address|^Bandwidth/.test(e.message)) { console.error(e); process.exit(2); } throw e; } } }, PropertiesService: { getScriptProperties: () => P },
     LockService: { getScriptLock: () => ({ tryLock: () => (w.locked ? false : (w.locked = true)), releaseLock: () => { w.locked = false; } }) },
@@ -135,6 +135,17 @@ const tests = {
   'speed and minutes show while a run is going'() {
     const w = world(); w.cost = 10e3; w.add('a', 'a.mp4', crypto.randomBytes(9 * K)); w.begin(); w.gs.work();
     const s = w.gs.getState(); assert.strictEqual(Math.round(s.rate.b / s.rate.ms), Math.round(K / 20e3)); assert(s.minutes >= 1);
+  },
+  'newest first, oldest first, and lists made by the last version'() {
+    const day = (n) => `2026-0${n}-01T00:00:00Z`;
+    const fill = (w) => { for (const [id, n] of [['a', 2], ['b', 5], ['c', 1], ['d', 4]]) { w.add(id, id + '.mp4', crypto.randomBytes(3 * K)); Object.assign(w.files[id], { modified: day(n), created: '2026-09-01T00:00:00Z' }); } w.files.d.modified = '2026-12-01T00:00:00Z'; w.files.d.created = day(4); };
+    const went = (w) => w.uploads.map((u) => u.body.snippet.title).join('');
+    let w = world(); fill(w); w.begin(); w.runs(3); assert.strictEqual(went(w), 'bdac');
+    w = world(); fill(w); w.begin(); w.gs.setOrder('old'); w.runs(3); assert.strictEqual(went(w), 'cadb');
+    // An older list has no dates, one finished video and one half-sent. The half-sent one completes first.
+    w = world(); fill(w); w.begin(); w.cost = 60e3; w.gs.setOrder('old'); w.gs.work(); w.cost = 10;
+    for (const id of 'abcd') { const v = w.v(id); delete v.r; w.store['v:' + id] = JSON.stringify(v); } delete w.store.dated; const s = JSON.parse(w.store.settings); delete s.order; w.store.settings = JSON.stringify(s);
+    assert(w.v('c').u && w.v('c').o > 0); w.now += 600e3; w.runs(3); assert.strictEqual(went(w), 'cbda'); assert.strictEqual(w.gs.getState().videos.every((v) => v.st === 'done'), true);
   },
   'a throttling hiccup is retried at once'() {
     const w = world(); w.add('a', 'a.mp4', DATA); w.faults = ['blip']; w.begin(); w.runs(3); same(w, DATA); assert(!w.store.hold || JSON.parse(w.store.hold).n === 0);
