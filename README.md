@@ -23,6 +23,8 @@ Google's rules set four limits that no code can get around.
 
 If the VPS is a Google Compute Engine VM, Google lists traffic to YouTube and Drive as [free of charge](https://cloud.google.com/vpc/network-pricing). Elsewhere, check the price per GB of outgoing traffic first.
 
+**New to servers?** Follow [Run it on a free Google Cloud VM](docs/GOOGLE-VM.md) instead of the steps below. It works from a phone.
+
 Decide the address now, because Google needs it in the next step, for example `https://videos.example.com`.
 
 ## 2. Set up Google Cloud
