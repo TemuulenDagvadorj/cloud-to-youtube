@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Cloud to YouTube</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/font.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" type="module"></script>
+</head>
+<body>
+<main id="login" hidden>
+  <form id="login-form">
+    <h1>Cloud to YouTube</h1>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button class="primary">Sign in</button>
+    <p class="error" id="login-error" role="alert"></p>
+  </form>
+</main>
+
+<div id="panel" hidden>
+  <header>
+    <h1 id="headline" aria-live="polite">Loading</h1>
+    <p id="subline"></p>
+    <nav aria-label="Sections">
+      <a href="#queue">Queue</a><a href="#add">Add videos</a><a href="#settings">Settings</a>
+    </nav>
+  </header>
+  <div id="alerts" role="status"></div>
+
+  <main>
+    <section id="view-queue" hidden>
+      <div class="bar">
+        <div class="tabs" role="group" aria-label="Show">
+          <button data-group="active">In progress <span></span></button>
+          <button data-group="done">Done <span></span></button>
+          <button data-group="problems">Needs a look <span></span></button>
+        </div>
+        <button id="pause"></button>
+        <button id="retry-all" hidden>Retry all failed</button>
+      </div>
+      <ul id="jobs"></ul>
+      <div id="empty" hidden></div>
+    </section>
+
+    <section id="view-add" hidden>
+      <div class="source">
+        <h2>Google Drive</h2>
+        <p id="watch-status"></p>
+        <div class="actions">
+          <button class="primary" id="browse">Browse Drive</button>
+          <button id="scan-now" hidden>Check folder now</button>
+          <button id="watch-toggle" hidden></button>
+        </div>
+      </div>
+      <div class="source">
+        <h2>Google Photos</h2>
+        <p>Google no longer lets apps read or watch albums. Choose videos in Google’s own picker instead, up to 2,000 at a time. You can search for an album there. The server then fetches them itself.</p>
+        <div class="actions"><button class="primary" id="photos">Choose in Google Photos</button></div>
+        <p id="photos-status" role="status"></p>
+        <p class="quiet">Google hands apps a re-encoded copy of Photos videos. For the original file, put it in Drive.</p>
+      </div>
+    </section>
+
+    <section id="view-settings" hidden>
+      <h2>Accounts</h2>
+      <div id="accounts"></div>
+      <form id="settings-form">
+        <h2>Video details</h2>
+        <p class="quiet">Used for each video when its upload starts.</p>
+        <label>Title <input name="title" required maxlength="300"></label>
+        <p class="quiet" id="title-preview"></p>
+        <label>Description <textarea name="description" rows="4" maxlength="5000"></textarea></label>
+        <p class="quiet">Both can use {name}, {filename}, {date} and {year}.</p>
+        <label>Tags, separated by commas <input name="tags" maxlength="450"></label>
+        <div class="pair">
+          <label>Who can watch <select name="privacy"><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label>
+          <label>Playlist <select name="playlist"><option value="">None</option></select></label>
+        </div>
+        <p class="quiet">Until your Google Cloud project passes YouTube’s API audit, YouTube locks every upload to private, whatever you choose here.</p>
+        <label>Category <select name="category">
+          <option value="22">People &amp; blogs</option><option value="1">Film &amp; animation</option><option value="2">Autos &amp; vehicles</option><option value="10">Music</option><option value="15">Pets &amp; animals</option><option value="17">Sports</option><option value="19">Travel &amp; events</option><option value="20">Gaming</option><option value="23">Comedy</option><option value="24">Entertainment</option><option value="25">News &amp; politics</option><option value="26">How-to &amp; style</option><option value="27">Education</option><option value="28">Science &amp; technology</option></select></label>
+        <label class="check"><input type="checkbox" name="made_for_kids"> These videos are made for kids</label>
+        <label class="check"><input type="checkbox" name="notify"> Notify subscribers about each upload</label>
+        <h2>Queue</h2>
+        <div class="pair">
+          <label>Uploads at once <select name="concurrency"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+          <label>Most uploads per day <input name="daily_limit" type="number" min="1" max="100000" required inputmode="numeric"></label>
+        </div>
+        <p class="quiet">Google’s default allowance is about 100 uploads a day per project. The count resets at midnight Pacific time.</p>
+        <label class="check"><input type="checkbox" name="recursive"> Include subfolders of the watched folder</label>
+        <label class="check"><input type="checkbox" name="move_done"> Move finished Drive files into “Uploaded to YouTube”</label>
+        <p class="quiet" id="move-hint"></p>
+        <div class="actions"><button class="primary">Save settings</button><button type="button" id="logout">Sign out</button></div>
+      </form>
+    </section>
+  </main>
+</div>
+
+<dialog id="drive" aria-labelledby="drive-title">
+  <div class="dialog-head"><h2 id="drive-title">My Drive</h2><button id="drive-close">Close</button></div>
+  <div class="crumbs" id="crumbs"></div>
+  <ul id="drive-list"></ul>
+  <p id="drive-note" role="status"></p>
+  <div class="actions">
+    <button class="primary" id="add-files" hidden></button>
+    <button id="add-folder" hidden>Add this folder once</button>
+    <button id="watch-folder" hidden>Watch this folder</button>
+  </div>
+</dialog>
+<div id="toast" role="status"></div>
+</body>
+</html>
