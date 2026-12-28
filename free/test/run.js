@@ -1,6 +1,6 @@
 // Runs Code.gs against simulated Google services.  node free/test/run.js
 const fs = require('fs'), vm = require('vm'), path = require('path'), crypto = require('crypto'), assert = require('assert');
-const source = fs.readFileSync(path.join(__dirname, '../Code.gs'), 'utf8').replace('32 * 1024 * 1024', '256 * 1024');
+const source = fs.readFileSync(process.env.CODE || path.join(__dirname, '../Code.gs'), 'utf8').replace('32 * 1024 * 1024', '256 * 1024');
 const K = 256 * 1024, md5 = (b) => crypto.createHash('md5').update(b).digest('hex');
 
 function world() {
@@ -55,14 +55,15 @@ function world() {
     }
     return reply(308, '', up.data.length ? { Range: 'bytes=0-' + (up.data.length - 1) } : {});
   }
+  const size = (o) => Object.entries(o).reduce((t, [k, v]) => t + Buffer.byteLength(k + v), 0);
   class FakeDate extends Date { constructor(...a) { super(...(a.length ? a : [w.now])); } static now() { return w.now; } }
-  const P = { getProperty: (k) => w.store[k] ?? null, setProperty: (k, v) => { assert(v.length < 9000 && typeof v === 'string'); w.store[k] = v; }, deleteProperty: (k) => { delete w.store[k]; }, getProperties: () => ({ ...w.store }) };
+  const P = { getProperty: (k) => w.store[k] ?? null, setProperty: (k, v) => { assert(v.length < 9000 && typeof v === 'string'); w.store[k] = v; w.peak = Math.max(w.peak || 0, w.measure ? size(w.store) : 0); assert(!w.measure || size(w.store) < 500 * 1024, 'storage full'); }, deleteProperty: (k) => { delete w.store[k]; }, getProperties: () => ({ ...w.store }) };
   const ctx = {
     Date: FakeDate, UrlFetchApp: { fetch: (u, o) => { try { return fetch(u, o); } catch (e) { if (e.message !== 'Address unavailable') { console.error(e); process.exit(2); } throw e; } } }, PropertiesService: { getScriptProperties: () => P },
     LockService: { getScriptLock: () => ({ tryLock: () => (w.locked ? false : (w.locked = true)), releaseLock: () => { w.locked = false; } }) },
     ScriptApp: { getOAuthToken: () => 'tok', getProjectTriggers: () => w.triggers.slice(), deleteTrigger: (t) => { w.triggers = w.triggers.filter((x) => x !== t); },
       newTrigger: (f) => ({ timeBased: () => ({ everyMinutes: (m) => { assert([1, 5, 10, 15, 30].includes(m)); return { create: () => w.triggers.push({ getHandlerFunction: () => f }) }; } }) }) },
-    Utilities: { formatDate: (d, tz, f) => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value])); return f === 'HH:mm' ? `${p.hour}:${p.minute}` : `${p.year}-${p.month}-${p.day}`; } },
+    Utilities: { newBlob: (t) => ({ getBytes: () => Buffer.from(t) }), formatDate: (d, tz, f) => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value])); return f === 'HH:mm' ? `${p.hour}:${p.minute}` : `${p.year}-${p.month}-${p.day}`; } },
   };
   vm.createContext(ctx); vm.runInContext(source, ctx);
   w.gs = ctx; w.fault = fault;
@@ -116,6 +117,21 @@ const tests = {
   'copies, rescans and edits'() {
     const w = world(), B = crypto.randomBytes(K); w.add('a', 'a.mp4', DATA); w.add('b', 'a copy.mp4', DATA); w.begin(); w.runs(6); same(w, DATA);
     assert.strictEqual(w.v('b').st, 'skip'); w.add('c', 'new.mp4', B); w.runs(5); same(w, DATA, B);
+  },
+  '1,381 videos fit in storage from start to finish'() {
+    const w = world(); w.cost = 1;
+    for (let i = 0; i < 1381; i++) w.add('1AbCdEfGhIjKlMnOpQrStUvWxYz' + String(i).padStart(6, '0'), 'insane 4k with rgx classic, ranked game ' + i + '.mp4', Buffer.from('video ' + i));
+    w.measure = true; w.begin(); w.runs(5);
+    console.log('     peak storage', Math.round(w.peak / 1024), 'KB of 500');
+    assert.strictEqual(Object.keys(w.videos).length, 1381);
+  },
+  'a list too big for storage is capped, not broken'() {
+    const w = world(); w.cost = 1; for (let i = 0; i < 2500; i++) w.add('1AbCdEfGhIjKlMnOpQrStUvWxYz' + String(i).padStart(6, '0'), 'x'.repeat(90) + i, Buffer.from('v' + i));
+    w.measure = true; w.begin(); assert(/list is full/.test(w.store.trouble)); w.runs(2); assert(Object.keys(w.videos).length > 1000);
+  },
+  'speed and minutes show while a run is going'() {
+    const w = world(); w.cost = 10e3; w.add('a', 'a.mp4', crypto.randomBytes(9 * K)); w.begin(); w.gs.work();
+    const s = w.gs.getState(); assert.strictEqual(Math.round(s.rate.b / s.rate.ms), Math.round(K / 20e3)); assert(s.minutes >= 1);
   },
   'pause, skip and overlapping runs'() {
     const w = world(); w.add('a', 'a.mp4', DATA); w.begin(); w.locked = true; w.gs.work(); assert.strictEqual(w.uploads.length, 0); w.locked = false;

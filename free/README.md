@@ -31,6 +31,12 @@ Verify your channel at [youtube.com/verify](https://www.youtube.com/verify) firs
 
 You can close the page at any time. Your Drive files are only read, never changed.
 
+The page shows your speed and a rough number of days left after the first few pieces have gone up. The list has room for roughly 1,500 to 2,000 videos.
+
+## Update to a newer version
+
+Keep the same project, because it holds your list. Replace the contents of `Code.gs` and `Page.html` with the new ones and press **Save**. Then press **Deploy > Manage deployments**, the pencil, choose **New version** under Version, and press **Deploy**. The address stays the same and uploads carry on.
+
 ## If something goes wrong
 
 | You see | Do this |

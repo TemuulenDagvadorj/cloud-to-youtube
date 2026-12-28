@@ -88,6 +88,11 @@ function show(s) {
   const n = (st) => s.videos.filter((v) => v.st === st).length, on = s.settings.on, left = n('wait');
   $('head').textContent = !s.settings.folders.length ? 'Add a Drive folder to start' : !on ? 'Paused' : left ? many(left) + ' to go' : n('proc') ? 'YouTube is processing ' + many(n('proc')) : 'All caught up';
   $('sub').textContent = (s.channel ? 'Uploading to ' + s.channel + '. ' : '') + s.minutes + ' of ' + s.minutesMax + ' free minutes used today.';
+  if (s.rate && s.rate.ms) {
+    const perMs = s.rate.b / s.rate.ms, bytes = s.videos.filter((v) => v.st === 'wait').reduce((t, v) => t + v.s - v.o, 0);
+    const days = Math.ceil(Math.max(bytes / perMs / (s.minutesMax * 60000), left / 100));   // slower of Google's minutes and YouTube's daily uploads
+    $('sub').textContent += ' ' + (perMs / 1000).toFixed(1) + ' MB/s.' + (left ? ' ' + size(bytes) + ' left, about ' + days + (days === 1 ? ' day.' : ' days.') : '');
+  }
   const full = s.minutes >= s.minutesMax;
   $('note').hidden = !(s.pause || s.trouble || (full && left));
   $('note').textContent = s.pause ? s.pause.why + ' It restarts by itself ' + when(s.pause.until) + '.' : s.trouble ? 'Couldn’t check your folders: ' + s.trouble : 'Today’s free minutes are used up. It carries on tomorrow.';

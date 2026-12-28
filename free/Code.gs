@@ -24,9 +24,16 @@ function videos() {
   return Object.keys(all).filter((k) => k.indexOf('v:') === 0).map((k) => Object.assign({ id: k.slice(2) }, JSON.parse(all[k])));
 }
 function keep(v) {
-  const copy = Object.assign({}, v);
-  delete copy.id;
+  // Google gives a script 500 KB in all, so empty fields, and ones a finished video no longer needs, are left out.
+  const copy = {};
+  Object.keys(v).forEach((k) => { if (k !== 'id' && v[k] && !(v.st === 'done' && 'up p at d'.split(' ').indexOf(k) >= 0)) copy[k] = v[k]; });
+  copy.n = String(v.n).slice(0, 100);
   save('v:' + v.id, copy);
+}
+const ROOM = 420 * 1024;   // stop adding videos here, leaving space for the ones already listed to finish
+function bytesUsed() {
+  const all = props().getProperties();
+  return Utilities.newBlob(JSON.stringify(all)).getBytes().length;
 }
 
 // --- talking to Google -----------------------------------------------------------------------------
@@ -81,20 +88,28 @@ function nextReset() {
   }
 }
 
+let tally = () => {};      // records the minutes used so far
+
+/** Average speed over roughly the last half hour of uploading. */
+function clockSpeed(bytes, ms) {
+  const r = load('rate', { b: 0, ms: 0 }), fade = r.ms > 30 * 60e3 ? 0.5 : 1;
+  save('rate', { b: Math.round(r.b * fade + bytes), ms: Math.round(r.ms * fade + ms) });
+}
+
 // --- the timer ----------------------------------------------------------------------------------------
 function work() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(0)) return;      // another run is still going
   const started = Date.now();
-  let used = 0;
   try {
     const s = settings();
     if (!s.on) return;
     const day = Utilities.formatDate(new Date(), 'America/Los_Angeles', 'yyyy-MM-dd');
     const spent = load('spent', {});
-    used = spent.day === day ? spent.ms : 0;
+    const used = spent.day === day ? spent.ms : 0;
     if (used >= DAY_MS) return;
     const deadline = started + Math.min(RUN_MS, DAY_MS - used);
+    tally = () => save('spent', { day: day, ms: used + (Date.now() - started) });
     try {
       if (Date.now() - load('scanned', 0) > SCAN_MS) scan(s);
     } catch (e) { save('trouble', String(e.message)); }
@@ -102,7 +117,7 @@ function work() {
     let next;
     while (Date.now() < deadline && (next = pick())) attempt(next, s, deadline);
     checkProcessing();
-    save('spent', { day: day, ms: used + (Date.now() - started) });
+    tally();
   } finally {
     lock.releaseLock();
   }
@@ -162,17 +177,24 @@ function send(v, s, deadline) {
   }
   while (offset < v.s) {
     if (Date.now() >= deadline) { v.o = offset; keep(v); return; }
-    const end = Math.min(offset + PIECE, v.s) - 1;
+    const end = Math.min(offset + PIECE, v.s) - 1, began = Date.now();
     const part = fetchRaw(FILES + '/' + v.id + query({ alt: 'media', supportsAllDrives: true }), { headers: { Range: 'bytes=' + offset + '-' + end } });
     const whole = offset === 0 && end === v.s - 1 && part.getResponseCode() === 200;
     if (part.getResponseCode() !== 206 && !whole) throw part.getResponseCode() >= 400 ? problem(part) : new Later('Drive sent the wrong part of the file');
     if (end === v.s - 1) { v.f = 1; keep(v); }   // saved first: if the reply is lost we ask, never upload again
     const state = put(v, part.getBlob(), offset, end);
-    if (state.video) return uploaded(v, state.video);
+    if (state.video) {
+      uploaded(v, state.video);      // the result is saved before anything else
+      clockSpeed(end + 1 - offset, Date.now() - began);
+      return tally();
+    }
     if (state.offset <= offset) throw new Later('YouTube didn’t accept the last piece');
+    const moved = state.offset - offset;
     offset = state.offset;
     v.o = offset; v.t = 0; v.e = '';
     keep(v);
+    clockSpeed(moved, Date.now() - began);
+    tally();
   }
   throw new Later('YouTube hasn’t confirmed the upload yet');
 }
@@ -251,8 +273,9 @@ function checkProcessing() {
 // --- finding videos ------------------------------------------------------------------------------------------
 function scan(s) {
   const known = videos(), ids = {}, sums = {};
-  let order = 0, added = 0;
+  let order = 0, added = 0, room = ROOM - bytesUsed();
   known.forEach((v) => { ids[v.id] = 1; if (v.m && v.st !== 'fail' && v.st !== 'skip') sums[v.m] = v.n; order = Math.max(order, v.q || 0); });
+  let full = false;
   s.folders.forEach((folder) => {
     let page;
     do {
@@ -263,6 +286,8 @@ function scan(s) {
         if (ids[f.id]) return;
         const twin = f.md5Checksum && sums[f.md5Checksum];
         const v = { id: f.id, n: f.name, s: Number(f.size), m: f.md5Checksum, c: folder.cat, q: ++order, st: twin ? 'skip' : 'wait' };
+        room -= 300;
+        if (room < 0) { full = true; return; }
         if (twin) v.e = 'Same file as “' + twin + '”.'; else added++;
         ids[f.id] = 1; if (f.md5Checksum && !twin) sums[f.md5Checksum] = f.name;
         keep(v);
@@ -271,7 +296,8 @@ function scan(s) {
     } while (page);
   });
   save('scanned', Date.now());
-  props().deleteProperty('trouble');
+  if (full) save('trouble', 'the list is full, so some videos are still waiting to be added. The ones listed will finish.');
+  else props().deleteProperty('trouble');
   return added;
 }
 
@@ -286,7 +312,7 @@ function getState() {
   const list = videos().sort((a, b) => a.q - b.q);
   return {
     settings: s, pause: pause && pause.until > Date.now() ? pause : null, trouble: load('trouble', ''), channel: load('channel', ''),
-    minutes: Math.round((spent.day === day ? spent.ms : 0) / 60000), minutesMax: DAY_MS / 60000,
+    rate: load('rate', null), minutes: Math.round((spent.day === day ? spent.ms : 0) / 60000), minutesMax: DAY_MS / 60000,
     videos: list.map((v) => ({ id: v.id, n: v.n, s: v.s, o: v.o || 0, st: v.st, e: v.e || '', w: v.w || '', y: v.y || '', at: v.at || 0, going: !!v.u, f: v.f && v.st === 'fail' ? 1 : 0 })),
   };
 }
