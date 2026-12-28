@@ -10,7 +10,10 @@ function world() {
     getAllHeaders: () => headers, getBlob: () => ({ bytes: body }) });
   const err = (code, reason, message = 'nope') => reply(code, { error: { message, errors: [{ reason }] } });
   function fetch(url, o) {
-    w.now += w.cost;
+    w.now += w.cost; w.calls = (w.calls || 0) + 1;
+    if (w.cap && w.moved > w.cap) throw new Error('Bandwidth quota exceeded: https://x/y. Try reducing the rate of data transfer.');
+    if (o.payload && o.payload.bytes) w.moved = (w.moved || 0) + o.payload.bytes.length;
+    if (fault('blip')) throw new Error('Bandwidth quota exceeded: https://x/y. Try reducing the rate of data transfer.');
     const u = new URL(url), h = o.headers;
     for (const name of Object.keys(h)) assert(!/^content-length$/i.test(name), 'Apps Script forbids setting Content-Length');
     assert.strictEqual(h.Authorization, 'Bearer tok');
@@ -59,11 +62,11 @@ function world() {
   class FakeDate extends Date { constructor(...a) { super(...(a.length ? a : [w.now])); } static now() { return w.now; } }
   const P = { getProperty: (k) => w.store[k] ?? null, setProperty: (k, v) => { assert(v.length < 9000 && typeof v === 'string'); w.store[k] = v; w.peak = Math.max(w.peak || 0, w.measure ? size(w.store) : 0); assert(!w.measure || size(w.store) < 500 * 1024, 'storage full'); }, deleteProperty: (k) => { delete w.store[k]; }, getProperties: () => ({ ...w.store }) };
   const ctx = {
-    Date: FakeDate, UrlFetchApp: { fetch: (u, o) => { try { return fetch(u, o); } catch (e) { if (e.message !== 'Address unavailable') { console.error(e); process.exit(2); } throw e; } } }, PropertiesService: { getScriptProperties: () => P },
+    Date: FakeDate, UrlFetchApp: { fetch: (u, o) => { try { return fetch(u, o); } catch (e) { if (!/^Address|^Bandwidth/.test(e.message)) { console.error(e); process.exit(2); } throw e; } } }, PropertiesService: { getScriptProperties: () => P },
     LockService: { getScriptLock: () => ({ tryLock: () => (w.locked ? false : (w.locked = true)), releaseLock: () => { w.locked = false; } }) },
     ScriptApp: { getOAuthToken: () => 'tok', getProjectTriggers: () => w.triggers.slice(), deleteTrigger: (t) => { w.triggers = w.triggers.filter((x) => x !== t); },
       newTrigger: (f) => ({ timeBased: () => ({ everyMinutes: (m) => { assert([1, 5, 10, 15, 30].includes(m)); return { create: () => w.triggers.push({ getHandlerFunction: () => f }) }; } }) }) },
-    Utilities: { newBlob: (t) => ({ getBytes: () => Buffer.from(t) }), formatDate: (d, tz, f) => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value])); return f === 'HH:mm' ? `${p.hour}:${p.minute}` : `${p.year}-${p.month}-${p.day}`; } },
+    Utilities: { sleep: (ms) => { w.now += ms; }, newBlob: (t) => ({ getBytes: () => Buffer.from(t) }), formatDate: (d, tz, f) => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value])); return f === 'HH:mm' ? `${p.hour}:${p.minute}` : `${p.year}-${p.month}-${p.day}`; } },
   };
   vm.createContext(ctx); vm.runInContext(source, ctx);
   w.gs = ctx; w.fault = fault;
@@ -133,6 +136,18 @@ const tests = {
     const w = world(); w.cost = 10e3; w.add('a', 'a.mp4', crypto.randomBytes(9 * K)); w.begin(); w.gs.work();
     const s = w.gs.getState(); assert.strictEqual(Math.round(s.rate.b / s.rate.ms), Math.round(K / 20e3)); assert(s.minutes >= 1);
   },
+  'a throttling hiccup is retried at once'() {
+    const w = world(); w.add('a', 'a.mp4', DATA); w.faults = ['blip']; w.begin(); w.runs(3); same(w, DATA); assert(!w.store.hold || JSON.parse(w.store.hold).n === 0);
+  },
+  'lasting throttling backs off quietly, then resumes the same upload'() {
+    const w = world(); w.add('a', 'a.mp4', DATA); w.begin(); w.cap = 2 * K; w.runs(1);
+    const h = JSON.parse(w.store.hold); assert(/^Bandwidth quota exceeded/.test(h.why) && !/https/.test(h.why)); assert.strictEqual(w.v('a').t || 0, 0);
+    const calls = w.calls; w.runs(30); assert(w.calls - calls < 25, 'hammered ' + (w.calls - calls));
+    w.cap = 0; w.runs(14); same(w, DATA); assert.strictEqual(w.uploads.length, 1);
+  },
+  'the wrong 6-hour stop from the last version is cleared'() {
+    const w = world(); w.add('a', 'a.mp4', DATA); w.begin(); w.store.pause = JSON.stringify({ why: 'Google’s daily limit for free scripts is used up.', until: w.now + 6 * 3600e3 }); w.runs(2); same(w, DATA);
+  },
   'pause, skip and overlapping runs'() {
     const w = world(); w.add('a', 'a.mp4', DATA); w.begin(); w.locked = true; w.gs.work(); assert.strictEqual(w.uploads.length, 0); w.locked = false;
     w.gs.setRunning(false); assert.strictEqual(w.triggers.length, 0); w.runs(2); assert.strictEqual(w.uploads.length, 0);
@@ -147,7 +162,8 @@ const tests = {
 };
 if (require.main === module) {
   let bad = 0;
-  for (const [name, t] of Object.entries(tests)) { try { t(); console.log('ok   ' + name); } catch (e) { bad++; console.log('FAIL ' + name + '\n', e.stack.split('\n').slice(0, 6).join('\n')); } }
+  const only = process.argv[2] ? new RegExp(process.argv[2]) : /./;
+  for (const [name, t] of Object.entries(tests).filter(([n]) => only.test(n))) { try { t(); console.log('ok   ' + name); } catch (e) { bad++; console.log('FAIL ' + name + '\n', e.stack.split('\n').slice(0, 6).join('\n')); } }
   process.exit(bad ? 1 : 0);
 }
 module.exports = { world };

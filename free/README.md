@@ -44,6 +44,7 @@ Keep the same project, because it holds your list. Replace the contents of `Code
 | "YouTube or Drive isn't switched on under Services" | In the editor, press **+** next to **Services** and add **Drive API** and **YouTube Data API v3**. Then press Start uploading again. |
 | The wrong channel name | The script uses the default channel of the account you signed in with. Set it up again from the right account. |
 | "Google hasn't verified this app" with no way on | Accounts in Google's Advanced Protection can't approve personal scripts. |
+| "Google is slowing this script down" | Nothing. It waits 10 minutes, then longer if needed, and resumes the same video. Google doesn't publish how much data a free script may move, so watch "sent today" to see what you really get. |
 | An email about a failed trigger | Usually the daily limit. It carries on by itself the next day. |
 | "This video may already be on your channel" | Check YouTube Studio before pressing Retry. |
 

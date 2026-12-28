@@ -43,14 +43,28 @@ class Quota extends Error {           // hold every new upload until a known tim
   constructor(message, until) { super(message); this.until = until; }
 }
 
+class Hold extends Error {}           // Google is slowing this script down: touch nothing for a while
+
+/** Waits 10, 20, 40... minutes, up to 2 hours. The first piece that gets through resets it. */
+function hold(message) {
+  const level = load('hold', { n: 0 }).n, daily = /for one day/i.test(message);
+  save('hold', { n: level + 1, until: Date.now() + (daily ? 6 * 3600e3 : Math.min(120, 10 * Math.pow(2, level)) * 60e3), at: Date.now(),
+    why: String(message).replace(/https?:\S+/g, '').slice(0, 160) });
+  return new Hold('Google is limiting this script for now. It carries on by itself.');
+}
+const holding = () => load('hold', { until: 0 }).until > Date.now();
+
 function fetchRaw(url, options) {
   const o = Object.assign({ muteHttpExceptions: true, followRedirects: false }, options);
   o.headers = Object.assign({ Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, o.headers);
-  try {
-    return UrlFetchApp.fetch(url, o);
-  } catch (e) {
-    if (/too many times|bandwidth/i.test(e.message)) throw new Quota('Google’s daily limit for free scripts is used up.', Date.now() + 6 * 3600e3);
-    throw new Later('The connection dropped');
+  for (let again = false; ; again = true) {
+    try {
+      return UrlFetchApp.fetch(url, o);
+    } catch (e) {
+      if (!/too many times|bandwidth|rate of data/i.test(e.message)) throw new Later('The connection dropped');
+      if (again || /for one day/i.test(e.message)) throw hold(e.message);
+      Utilities.sleep(15000);        // often a passing hiccup, so try once more before backing off
+    }
   }
 }
 function header(resp, name) {
@@ -88,10 +102,13 @@ function nextReset() {
   }
 }
 
+let movedNow = 0;          // bytes sent in this run
 let tally = () => {};      // records the minutes used so far
 
 /** Average speed over roughly the last half hour of uploading. */
 function clockSpeed(bytes, ms) {
+  movedNow += bytes;
+  if (load('hold', null)) save('hold', Object.assign(load('hold'), { n: 0, until: 0 }));
   const r = load('rate', { b: 0, ms: 0 }), fade = r.ms > 30 * 60e3 ? 0.5 : 1;
   save('rate', { b: Math.round(r.b * fade + bytes), ms: Math.round(r.ms * fade + ms) });
 }
@@ -107,16 +124,19 @@ function work() {
     const day = Utilities.formatDate(new Date(), 'America/Los_Angeles', 'yyyy-MM-dd');
     const spent = load('spent', {});
     const used = spent.day === day ? spent.ms : 0;
-    if (used >= DAY_MS) return;
+    if (used >= DAY_MS || holding()) return;
+    if (/free scripts/.test(load('pause', { why: '' }).why)) props().deleteProperty('pause');   // left by an earlier version
+    const before = (spent.day === day && spent.b) || 0;
+    movedNow = 0;
     const deadline = started + Math.min(RUN_MS, DAY_MS - used);
-    tally = () => save('spent', { day: day, ms: used + (Date.now() - started) });
+    tally = () => save('spent', { day: day, ms: used + (Date.now() - started), b: before + movedNow });
     try {
       if (Date.now() - load('scanned', 0) > SCAN_MS) scan(s);
-    } catch (e) { save('trouble', String(e.message)); }
+    } catch (e) { if (!(e instanceof Hold)) save('trouble', String(e.message)); }
     checkProcessing();
     let next;
-    while (Date.now() < deadline && (next = pick())) attempt(next, s, deadline);
-    checkProcessing();
+    while (Date.now() < deadline && !holding() && (next = pick())) attempt(next, s, deadline);
+    if (!holding()) checkProcessing();
     tally();
   } finally {
     lock.releaseLock();
@@ -136,7 +156,9 @@ function attempt(v, s, deadline) {
   try {
     send(v, s, deadline);
   } catch (e) {
-    if (e instanceof Quota) {
+    if (e instanceof Hold) {
+      // not the video's fault: it resumes when the hold ends
+    } else if (e instanceof Quota) {
       save('pause', { why: e.message, until: e.until });
     } else if (e instanceof Stop) {
       v.st = 'fail'; v.e = e.message; keep(v);
@@ -312,7 +334,7 @@ function getState() {
   const list = videos().sort((a, b) => a.q - b.q);
   return {
     settings: s, pause: pause && pause.until > Date.now() ? pause : null, trouble: load('trouble', ''), channel: load('channel', ''),
-    rate: load('rate', null), minutes: Math.round((spent.day === day ? spent.ms : 0) / 60000), minutesMax: DAY_MS / 60000,
+    hold: load('hold', null), today: spent.day === day ? spent.b || 0 : 0, rate: load('rate', null), minutes: Math.round((spent.day === day ? spent.ms : 0) / 60000), minutesMax: DAY_MS / 60000,
     videos: list.map((v) => ({ id: v.id, n: v.n, s: v.s, o: v.o || 0, st: v.st, e: v.e || '', w: v.w || '', y: v.y || '', at: v.at || 0, going: !!v.u, f: v.f && v.st === 'fail' ? 1 : 0 })),
   };
 }
@@ -358,6 +380,7 @@ function setRunning(on) {
     if (!mine.length) throw new Error('This Google account has no YouTube channel. Create one at youtube.com first.');
     save('channel', mine[0].snippet.title);
     props().deleteProperty('pause');
+    props().deleteProperty('hold');
   }
   ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'work').forEach((t) => ScriptApp.deleteTrigger(t));
   if (on) ScriptApp.newTrigger('work').timeBased().everyMinutes(10).create();

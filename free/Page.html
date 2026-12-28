@@ -90,12 +90,14 @@ function show(s) {
   $('sub').textContent = (s.channel ? 'Uploading to ' + s.channel + '. ' : '') + s.minutes + ' of ' + s.minutesMax + ' free minutes used today.';
   if (s.rate && s.rate.ms) {
     const perMs = s.rate.b / s.rate.ms, bytes = s.videos.filter((v) => v.st === 'wait').reduce((t, v) => t + v.s - v.o, 0);
+    const slowed = s.hold && Date.now() - s.hold.at < 24 * 3600e3;   // the speed alone can't predict the days while Google is slowing us
     const days = Math.ceil(Math.max(bytes / perMs / (s.minutesMax * 60000), left / 100));   // slower of Google's minutes and YouTube's daily uploads
-    $('sub').textContent += ' ' + (perMs / 1000).toFixed(1) + ' MB/s.' + (left ? ' ' + size(bytes) + ' left, about ' + days + (days === 1 ? ' day.' : ' days.') : '');
+    $('sub').textContent += ' ' + (perMs / 1000).toFixed(1) + ' MB/s. ' + size(s.today) + ' sent today.' + (left ? ' ' + size(bytes) + ' left' + (slowed ? '.' : ', about ' + days + (days === 1 ? ' day.' : ' days.')) : '');
   }
   const full = s.minutes >= s.minutesMax;
-  $('note').hidden = !(s.pause || s.trouble || (full && left));
-  $('note').textContent = s.pause ? s.pause.why + ' It restarts by itself ' + when(s.pause.until) + '.' : s.trouble ? 'Couldn’t check your folders: ' + s.trouble : 'Today’s free minutes are used up. It carries on tomorrow.';
+  const held = s.hold && s.hold.until > Date.now();
+  $('note').hidden = !(held || s.pause || s.trouble || (full && left));
+  $('note').textContent = held ? 'Google is slowing this script down. It tries again by itself after ' + when(s.hold.until) + '. Google’s message: ' + s.hold.why : s.pause ? s.pause.why + ' It restarts by itself ' + when(s.pause.until) + '.' : s.trouble ? 'Couldn’t check your folders: ' + s.trouble : 'Today’s free minutes are used up. It carries on tomorrow.';
   $('run').hidden = !s.settings.folders.length;
   $('run').textContent = on ? 'Pause' : 'Start uploading';
   $('folders').replaceChildren(...s.settings.folders.map((f) => el('li', {}, el('b', { textContent: f.name }),
